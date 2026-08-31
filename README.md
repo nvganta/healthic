@@ -16,6 +16,25 @@ Most health apps are passive trackers that wait for you to log data. They don't 
 - Tracks your progress and adapts the plan when something isn't working
 - Knows your tone preferences (tough love vs gentle encouragement)
 
+## Monetization
+
+Healthic is a **paid product** at **$9/month**:
+
+- User authentication with email/password
+- Stripe subscriptions with automatic billing
+- Customer portal for subscription management
+- Each user gets their own isolated data (goals, activities, chat history)
+- Secure payment processing via Stripe Checkout
+
+### Dev Mode Bypass
+
+For development and testing, you can bypass the payment requirement:
+```bash
+BYPASS_SUBSCRIPTION_CHECK=true
+```
+
+**Never use this in production!**
+
 ## Key Features
 
 ### Plan Approval Modal
@@ -110,45 +129,46 @@ The app includes an in-app evals dashboard that shows real-time quality metrics,
 - Node.js 18+
 - Neon database (or any Postgres)
 - Google AI API key (for Gemini)
-- Opik account (for tracing)
+- Stripe account (for payments)
+- Opik account (optional, for tracing)
 
-### Setup
+### Quick Setup
 
-1. Clone the repository:
+See [SETUP.md](SETUP.md) for detailed setup instructions.
+
+1. Clone and install:
 ```bash
 git clone https://github.com/nvganta/healthic.git
 cd healthic
-```
-
-2. Install dependencies:
-```bash
 npm install
 ```
 
-3. Set up environment variables:
+2. Set up environment variables:
 ```bash
 cp .env.example .env.local
+# Edit .env.local with your credentials
 ```
 
-Required variables:
-```
-DATABASE_URL=your_neon_connection_string
-GOOGLE_GENAI_API_KEY=your_gemini_api_key
-OPIK_API_KEY=your_opik_api_key
-OPIK_WORKSPACE=your_opik_workspace
-```
-
-4. Run database migrations:
+3. Run database migrations:
 ```bash
-npm run db:migrate
+npm run db:migrate:auth
 ```
 
-5. Start the development server:
+4. Start the development server:
 ```bash
 npm run dev
 ```
 
-Visit `http://localhost:3000` to start chatting with your health coach.
+Visit `http://localhost:3000` to create an account and subscribe.
+
+### Development Mode
+
+To test without payment, set in `.env.local`:
+```bash
+BYPASS_SUBSCRIPTION_CHECK=true
+```
+
+This allows you to sign up and use the coach without entering payment details.
 
 ## Project Structure
 

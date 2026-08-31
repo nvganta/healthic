@@ -1,11 +1,11 @@
 import { NextResponse } from 'next/server';
 import { sql } from '@/lib/db';
-import { getOrCreateUser } from '@/agent/tools/user-helper';
+import { requireAccess } from '@/lib/auth-helper';
 
 export async function GET() {
   try {
-    const user = await getOrCreateUser();
-    const userId = user.id;
+    const user = await requireAccess();
+    const userId = user.appUserId;
 
     // Run all queries in parallel
     const [
@@ -209,6 +209,16 @@ export async function GET() {
     });
   } catch (error) {
     console.error('Error fetching dashboard data:', error);
+    const errorMessage = String(error);
+    
+    if (errorMessage === 'Unauthorized') {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+    
+    if (errorMessage === 'Subscription required') {
+      return NextResponse.json({ error: 'Subscription required' }, { status: 403 });
+    }
+    
     return NextResponse.json({ error: 'Failed to fetch dashboard data' }, { status: 500 });
   }
 }
