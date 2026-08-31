@@ -1,6 +1,8 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
+import { useRouter } from 'next/navigation';
+import { useSession, signOut } from '@/lib/auth-client';
 import Chat from '@/components/Chat';
 import Sidebar from '@/components/Sidebar';
 import Dashboard from '@/components/Dashboard';
@@ -17,7 +19,19 @@ interface ConversationItem {
   lastMessage: string;
 }
 
+interface SubscriptionStatus {
+  hasAccess: boolean;
+  status: string;
+  plan: string | null;
+  currentPeriodEnd: string | null;
+  hasStripeCustomer: boolean;
+}
+
 export default function Home() {
+  const router = useRouter();
+  const { data: session, isPending } = useSession();
+  const [subscriptionStatus, setSubscriptionStatus] = useState<SubscriptionStatus | null>(null);
+  const [isCheckingSubscription, setIsCheckingSubscription] = useState(true);
   const [chatKey, setChatKey] = useState(0);
   const [isNewChat, setIsNewChat] = useState(true);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
@@ -30,6 +44,62 @@ export default function Home() {
   const [isGoalsOpen, setIsGoalsOpen] = useState(false);
   const [isActivityOpen, setIsActivityOpen] = useState(false);
   const [activeView, setActiveView] = useState<'chat' | 'dashboard' | 'evals'>('chat');
+
+  // Check authentication and subscription
+  useEffect(() => {
+    if (isPending) return;
+
+    if (!session) {
+      router.push('/login');
+      return;
+    }
+
+    // Fetch subscription status
+    const checkSubscription = async () => {
+      try {
+        const res = await fetch('/api/subscription/status');
+        const data = await res.json();
+        setSubscriptionStatus(data);
+
+        // Redirect to pricing if no access
+        if (!data.hasAccess) {
+          router.push('/pricing');
+        }
+      } catch (error) {
+        console.error('Failed to check subscription:', error);
+      } finally {
+        setIsCheckingSubscription(false);
+      }
+    };
+
+    checkSubscription();
+  }, [session, isPending, router]);
+
+  const handleSignOut = async () => {
+    await signOut();
+    router.push('/login');
+  };
+
+  // Show loading state
+  if (isPending || isCheckingSubscription) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-emerald-50 via-teal-50 to-cyan-50">
+        <div className="text-center">
+          <div className="w-12 h-12 rounded-xl bg-gradient-to-br from-emerald-400 to-teal-500 flex items-center justify-center mx-auto mb-4 animate-pulse">
+            <svg className="w-6 h-6 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4.318 6.318a4.5 4.5 0 000 6.364L12 20.364l7.682-7.682a4.5 4.5 0 00-6.364-6.364L12 7.636l-1.318-1.318a4.5 4.5 0 00-6.364 0z" />
+            </svg>
+          </div>
+          <p className="text-slate-600">Loading...</p>
+        </div>
+      </div>
+    );
+  }
+
+  // Don't render if no session or no access (will redirect)
+  if (!session || !subscriptionStatus?.hasAccess) {
+    return null;
+  }
 
   const handleNewChat = () => {
     setIsNewChat(true);
@@ -201,9 +271,40 @@ export default function Home() {
                 )}
               </div>
 
-              <span className="px-3 py-1 text-xs font-medium bg-emerald-100 text-emerald-700 rounded-full">
-                Beta
-              </span>
+              {/* User menu */}
+              <div className="relative group">
+                <button className="p-2 text-slate-600 hover:bg-slate-100 rounded-lg flex items-center gap-2">
+                  <div className="w-8 h-8 rounded-full bg-emerald-100 flex items-center justify-center">
+                    <span className="text-sm font-medium text-emerald-700">
+                      {session?.user?.name?.[0]?.toUpperCase() || 'U'}
+                    </span>
+                  </div>
+                </button>
+
+                {/* Dropdown menu */}
+                <div className="absolute right-0 top-full mt-2 w-48 bg-white rounded-xl shadow-xl border border-slate-200 overflow-hidden opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all">
+                  <div className="p-3 border-b border-slate-100">
+                    <p className="text-sm font-medium text-slate-800 truncate">{session?.user?.name}</p>
+                    <p className="text-xs text-slate-500 truncate">{session?.user?.email}</p>
+                  </div>
+                  <button
+                    onClick={async () => {
+                      const res = await fetch('/api/stripe/create-portal', { method: 'POST' });
+                      const data = await res.json();
+                      if (data.url) window.location.href = data.url;
+                    }}
+                    className="w-full px-4 py-2 text-left text-sm text-slate-700 hover:bg-slate-50 transition-colors"
+                  >
+                    Manage Subscription
+                  </button>
+                  <button
+                    onClick={handleSignOut}
+                    className="w-full px-4 py-2 text-left text-sm text-red-600 hover:bg-red-50 transition-colors"
+                  >
+                    Sign Out
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         </header>

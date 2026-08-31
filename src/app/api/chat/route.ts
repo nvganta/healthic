@@ -14,6 +14,10 @@ import { extractQuestionsFromResponse } from '@/lib/extract-questions';
 import { getOrCreateConversation, saveMessage, countUserMessages } from '@/agent/tools/conversation-helpers';
 import { getOrCreateUser } from '@/agent/tools/user-helper';
 import { parseTargetDate } from '@/agent/tools/save-goal';
+import { auth } from '@/lib/auth';
+import { hasAccess } from '@/lib/stripe';
+import { sql } from '@/lib/db';
+import { headers } from 'next/headers';
 
 const APP_NAME = 'healthic';
 const runner = new InMemoryRunner({ agent: healthAgent, appName: APP_NAME });
@@ -79,6 +83,46 @@ export async function POST(request: NextRequest) {
   });
 
   try {
+    // Check authentication
+    const session = await auth.api.getSession({ headers: await headers() });
+    
+    if (!session?.user) {
+      trace.update({ output: { error: 'Unauthorized' } });
+      trace.end();
+      await opik.flush();
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+
+    // Get app user and check subscription
+    const appUsers = await sql`
+      SELECT * FROM users WHERE auth_user_id = ${session.user.id}
+    `;
+
+    let appUser = appUsers[0];
+
+    // Create app user if doesn't exist
+    if (!appUser) {
+      appUser = await getOrCreateUser(
+        session.user.id,
+        session.user.email,
+        session.user.name || undefined
+      );
+    }
+
+    // Check if user has active subscription
+    if (!hasAccess(appUser.subscription_status)) {
+      trace.update({ output: { error: 'Subscription required' } });
+      trace.end();
+      await opik.flush();
+      return NextResponse.json(
+        { 
+          error: 'Subscription required',
+          message: 'Please subscribe to access the health coach'
+        },
+        { status: 403 }
+      );
+    }
+
     // Parse and validate request body
     const body = await request.json();
     const parseResult = chatRequestSchema.safeParse(body);
@@ -91,11 +135,10 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: errorMessage }, { status: 400 });
     }
 
-    const { message, userId: requestUserId, sessionId, conversationId } = parseResult.data;
+    const { message, sessionId, conversationId } = parseResult.data;
 
-    // Get or create user - use provided userId or default
-    const user = await getOrCreateUser(requestUserId ?? undefined);
-    const userId = user.id;
+    // Use app user ID
+    const userId = appUser.id;
 
     // Get or create conversation for message persistence
     const conversation = await getOrCreateConversation(userId, conversationId ?? undefined);
