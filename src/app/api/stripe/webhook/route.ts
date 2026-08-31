@@ -46,9 +46,10 @@ export async function POST(request: NextRequest) {
 
       case 'invoice.payment_succeeded': {
         const invoice = event.data.object as Stripe.Invoice;
-        if (invoice.subscription) {
+        const subscriptionId = (invoice as any).subscription;
+        if (subscriptionId && typeof subscriptionId === 'string') {
           // Refresh subscription status
-          const subscription = await stripe.subscriptions.retrieve(invoice.subscription as string);
+          const subscription = await stripe.subscriptions.retrieve(subscriptionId);
           await handleSubscriptionUpdate(subscription);
         }
         break;
@@ -56,8 +57,9 @@ export async function POST(request: NextRequest) {
 
       case 'invoice.payment_failed': {
         const invoice = event.data.object as Stripe.Invoice;
-        if (invoice.subscription) {
-          const subscription = await stripe.subscriptions.retrieve(invoice.subscription as string);
+        const subscriptionId = (invoice as any).subscription;
+        if (subscriptionId && typeof subscriptionId === 'string') {
+          const subscription = await stripe.subscriptions.retrieve(subscriptionId);
           await handleSubscriptionUpdate(subscription);
         }
         break;
@@ -105,7 +107,7 @@ async function handleSubscriptionUpdate(subscription: Stripe.Subscription) {
   const customerId = subscription.customer as string;
   const subscriptionId = subscription.id;
   const status = subscription.status;
-  const currentPeriodEnd = new Date(subscription.current_period_end * 1000);
+  const currentPeriodEnd = new Date((subscription as any).current_period_end * 1000);
 
   // Find user by Stripe customer ID
   const users = await sql`

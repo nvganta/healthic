@@ -12,7 +12,7 @@ import { evaluateGoalDecomposition } from '@/lib/evals/goal-decomposition';
 import { evaluateQuestionQuality } from '@/lib/evals/question-quality';
 import { extractQuestionsFromResponse } from '@/lib/extract-questions';
 import { getOrCreateConversation, saveMessage, countUserMessages } from '@/agent/tools/conversation-helpers';
-import { getOrCreateUser } from '@/agent/tools/user-helper';
+import { getOrCreateUser, userContextStorage } from '@/agent/tools/user-helper';
 import { parseTargetDate } from '@/agent/tools/save-goal';
 import { auth } from '@/lib/auth';
 import { hasAccess } from '@/lib/stripe';
@@ -157,18 +157,18 @@ export async function POST(request: NextRequest) {
       input: { message, userId, sessionId, conversationId: conversation.id, userMessageCount, planMode: shouldForcePlanMode },
     });
 
-    // Create or get session
-    let session;
+    // Create or get ADK session (renamed to avoid conflict with auth session)
+    let adkSession;
     if (sessionId) {
-      session = await runner.sessionService.getSession({
+      adkSession = await runner.sessionService.getSession({
         appName: APP_NAME,
         userId,
         sessionId,
       });
     }
 
-    if (!session) {
-      session = await runner.sessionService.createSession({
+    if (!adkSession) {
+      adkSession = await runner.sessionService.createSession({
         appName: APP_NAME,
         userId,
       });
@@ -185,22 +185,25 @@ export async function POST(request: NextRequest) {
     const agentSpan = trace.span({
       name: 'agent_execution',
       type: 'llm',
-      input: { message, sessionId: session.id },
+      input: { message, sessionId: adkSession.id },
       metadata: {
         agent: 'healthic',
         model: 'gemini-2.0-flash',
       },
     });
 
-    // Run the agent and collect response
-    const events = runner.runAsync({
-      userId,
-      sessionId: session.id,
-      newMessage: userContent,
-    });
-
+    // Run the agent and collect response within user context
+    // This allows tools to access the current user via getOrCreateUser()
     let responseText = '';
     const toolCalls: Array<{ name: string | undefined; args: unknown }> = [];
+
+    const events = await userContextStorage.run({ userId }, async () => {
+      return runner.runAsync({
+        userId,
+        sessionId: adkSession.id,
+        newMessage: userContent,
+      });
+    });
 
     for await (const event of events) {
       // Check for API errors
@@ -269,7 +272,7 @@ export async function POST(request: NextRequest) {
     trace.update({
       output: {
         response: responseText,
-        sessionId: session.id,
+        sessionId: adkSession.id,
         conversationId: conversation.id,
         toolCallsCount: toolCalls.length,
       },
@@ -400,7 +403,7 @@ export async function POST(request: NextRequest) {
 
     return NextResponse.json({
       response: responseText,
-      sessionId: session.id,
+      sessionId: adkSession.id,
       conversationId: conversation.id,
       toolCalls,
       choicesData,

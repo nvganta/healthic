@@ -1,12 +1,11 @@
 import { betterAuth } from 'better-auth';
-import { neonAdapter } from 'better-auth/adapters/neon';
-import { neon } from '@neondatabase/serverless';
 
-// Create SQL client for Better Auth
-const sql = neon(process.env.DATABASE_URL || '');
-
+// Better Auth with Postgres connection string
 export const auth = betterAuth({
-  database: neonAdapter(sql),
+  database: {
+    provider: 'postgres',
+    url: process.env.DATABASE_URL || '',
+  },
   emailAndPassword: {
     enabled: true,
     requireEmailVerification: false, // Simplified for MVP - can enable later
