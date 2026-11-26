@@ -31,6 +31,20 @@ export default function Home() {
   const [isActivityOpen, setIsActivityOpen] = useState(false);
   const [activeView, setActiveView] = useState<'chat' | 'dashboard' | 'evals'>('chat');
 
+  const [isResettingDemo, setIsResettingDemo] = useState(false);
+
+  const handleResetDemo = async () => {
+    if (isResettingDemo) return;
+    setIsResettingDemo(true);
+    try {
+      await fetch('/api/session/reset', { method: 'POST' });
+      window.location.reload();
+    } catch (error) {
+      console.error('Failed to reset demo session:', error);
+      setIsResettingDemo(false);
+    }
+  };
+
   const handleNewChat = () => {
     setIsNewChat(true);
     setActiveConversationId(null);
@@ -200,6 +214,15 @@ export default function Home() {
                   </>
                 )}
               </div>
+
+              <button
+                onClick={handleResetDemo}
+                disabled={isResettingDemo}
+                className="px-2.5 py-1 text-xs font-medium text-slate-600 hover:text-emerald-700 hover:bg-emerald-50 border border-slate-200 rounded-full transition-colors disabled:opacity-50"
+                title="Start a fresh demo session"
+              >
+                {isResettingDemo ? 'Resetting...' : 'Reset demo'}
+              </button>
 
               <span className="px-3 py-1 text-xs font-medium bg-emerald-100 text-emerald-700 rounded-full">
                 Beta

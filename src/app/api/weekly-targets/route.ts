@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { sql } from '@/lib/db';
+import { getOrCreateUser } from '@/agent/tools/user-helper';
 
 export async function GET(request: NextRequest) {
   try {
+    const user = await getOrCreateUser();
     const { searchParams } = new URL(request.url);
     const goalId = searchParams.get('goalId');
 
@@ -13,16 +15,15 @@ export async function GET(request: NextRequest) {
         FROM weekly_targets wt
         JOIN goals g ON wt.goal_id = g.id
         WHERE wt.goal_id = ${goalId}
+          AND g.user_id = ${user.id}::uuid
         ORDER BY wt.week_start ASC
       `;
     } else {
-      // Get all weekly targets for the default user
       targets = await sql`
         SELECT wt.*, g.title as goal_title
         FROM weekly_targets wt
         JOIN goals g ON wt.goal_id = g.id
-        JOIN users u ON g.user_id = u.id
-        WHERE u.email = 'default_user'
+        WHERE g.user_id = ${user.id}::uuid
         ORDER BY wt.week_start ASC
       `;
     }

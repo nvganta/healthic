@@ -12,7 +12,7 @@ import { evaluateGoalDecomposition } from '@/lib/evals/goal-decomposition';
 import { evaluateQuestionQuality } from '@/lib/evals/question-quality';
 import { extractQuestionsFromResponse } from '@/lib/extract-questions';
 import { getOrCreateConversation, saveMessage, countUserMessages } from '@/agent/tools/conversation-helpers';
-import { getOrCreateUser } from '@/agent/tools/user-helper';
+import { getOrCreateUser, runWithUserContext } from '@/agent/tools/user-helper';
 import { parseTargetDate } from '@/agent/tools/save-goal';
 
 const APP_NAME = 'healthic';
@@ -22,10 +22,10 @@ const runner = new InMemoryRunner({ agent: healthAgent, appName: APP_NAME });
  * Run evaluations asynchronously on agent responses.
  * This function runs in the background and doesn't block the response.
  */
-async function runEvaluationsAsync(userMessage: string, agentResponse: string) {
+async function runEvaluationsAsync(userMessage: string, agentResponse: string, userEmail: string) {
   try {
     // Get user preferences for personalization eval
-    const preferences = await getUserPreferences();
+    const preferences = await getUserPreferences(userEmail);
     const contextStr = Object.entries(preferences)
       .filter(([, v]) => Array.isArray(v) && v.length > 0)
       .map(([k, v]) => `${k}: ${(v as string[]).join(', ')}`)
@@ -91,11 +91,12 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: errorMessage }, { status: 400 });
     }
 
-    const { message, userId: requestUserId, sessionId, conversationId } = parseResult.data;
+    const { message, sessionId, conversationId } = parseResult.data;
 
-    // Get or create user - use provided userId or default
-    const user = await getOrCreateUser(requestUserId ?? undefined);
+    // Resolve the isolated demo user from the HttpOnly browser session cookie
+    const user = await getOrCreateUser();
     const userId = user.id;
+    const userEmail = user.email as string;
 
     // Get or create conversation for message persistence
     const conversation = await getOrCreateConversation(userId, conversationId ?? undefined);
@@ -149,68 +150,76 @@ export async function POST(request: NextRequest) {
       },
     });
 
-    // Run the agent and collect response
-    const events = runner.runAsync({
-      userId,
-      sessionId: session.id,
-      newMessage: userContent,
-    });
-
+    // Run the agent and collect response inside the visitor's scoped user context
     let responseText = '';
     const toolCalls: Array<{ name: string | undefined; args: unknown }> = [];
+    let apiError: { code: unknown; details: unknown } | null = null;
 
-    for await (const event of events) {
-      // Check for API errors
-      if ('errorCode' in event && event.errorCode) {
-        console.error('API Error:', event.errorCode, event.errorMessage);
+    await runWithUserContext(userEmail, async () => {
+      const events = runner.runAsync({
+        userId,
+        sessionId: session.id,
+        newMessage: userContent,
+      });
 
-        agentSpan.update({
-          output: { error: event.errorMessage },
-          metadata: { errorCode: event.errorCode },
-        });
-        agentSpan.end();
-
-        trace.update({
-          output: { error: event.errorMessage },
-          metadata: { status: 'error', errorCode: event.errorCode },
-        });
-        trace.end();
-        await opik.flush();
-
-        return NextResponse.json(
-          { error: 'API error', code: event.errorCode, details: event.errorMessage },
-          { status: 429 }
-        );
-      }
-
-      // Track tool calls for observability
-      const calls = getFunctionCalls(event);
-      for (const call of calls) {
-        if (call.name) {
-          toolCalls.push({
-            name: call.name,
-            args: call.args,
-          });
-
-          // Create a span for each tool call
-          const toolSpan = trace.span({
-            name: `tool_call_${call.name}`,
-            type: 'tool',
-            input: { args: call.args },
-            metadata: { toolName: call.name },
-          });
-          toolSpan.end();
+      for await (const event of events) {
+        // Check for API errors
+        if ('errorCode' in event && event.errorCode) {
+          console.error('API Error:', event.errorCode, event.errorMessage);
+          apiError = { code: event.errorCode, details: event.errorMessage };
+          return;
         }
-      }
 
-      // Try to extract text from any event with content
-      if (event.content?.parts) {
-        for (const part of event.content.parts) {
-          if ('text' in part && part.text) {
-            responseText += part.text;
+        // Track tool calls for observability
+        const calls = getFunctionCalls(event);
+        for (const call of calls) {
+          if (call.name) {
+            toolCalls.push({
+              name: call.name,
+              args: call.args,
+            });
+
+            // Create a span for each tool call
+            const toolSpan = trace.span({
+              name: `tool_call_${call.name}`,
+              type: 'tool',
+              input: { args: call.args },
+              metadata: { toolName: call.name },
+            });
+            toolSpan.end();
+          }
+        }
+
+        // Try to extract text from any event with content
+        if (event.content?.parts) {
+          for (const part of event.content.parts) {
+            if ('text' in part && part.text) {
+              responseText += part.text;
+            }
           }
         }
       }
+    });
+
+    if (apiError !== null) {
+      const { code, details } = apiError as { code: unknown; details: unknown };
+      agentSpan.update({
+        output: { error: details },
+        metadata: { errorCode: code },
+      });
+      agentSpan.end();
+
+      trace.update({
+        output: { error: details },
+        metadata: { status: 'error', errorCode: code },
+      });
+      trace.end();
+      await opik.flush();
+
+      return NextResponse.json(
+        { error: 'API error', code, details },
+        { status: 429 }
+      );
     }
 
     // End agent span with response
@@ -241,7 +250,7 @@ export async function POST(request: NextRequest) {
     opik.flush().catch(console.error);
 
     // Run evaluations asynchronously (don't block response)
-    runEvaluationsAsync(message, responseText).catch(console.error);
+    runEvaluationsAsync(message, responseText, userEmail).catch(console.error);
 
     // Run goal decomposition eval if decompose_goal was called (don't block response)
     const saveGoalCall = toolCalls.find((tc) => tc.name === 'save_goal');
@@ -267,7 +276,7 @@ export async function POST(request: NextRequest) {
     }
 
     // Extract and save user preferences in background (don't block response)
-    extractAndSavePreferences(message, userId).catch(console.error);
+    extractAndSavePreferences(message, userEmail).catch(console.error);
 
     // Extract choicesData: first check if agent used present_choices tool
     // IMPORTANT: Skip question extraction if in plan mode (after 2 exchanges)
